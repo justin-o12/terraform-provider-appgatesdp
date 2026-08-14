@@ -1188,7 +1188,7 @@ func readSiteNameResolutionFromConfig(currentVersion *version.Version, nameresol
 		}
 		if v, ok := raw["dns_resolvers"]; ok {
 			dnss := v.(*schema.Set).List()
-			dnsResolvers, err := readDNSResolversFromConfig(dnss)
+			dnsResolvers, err := readDNSResolversFromConfig(currentVersion, dnss)
 			if err != nil {
 				return result, err
 			}
@@ -1244,7 +1244,7 @@ func readSiteNameResolutionFromConfig(currentVersion *version.Version, nameresol
 	return result, nil
 }
 
-func readDNSResolversFromConfig(dnsConfigs []interface{}) ([]openapi.SiteAllOfNameResolutionDnsResolvers, error) {
+func readDNSResolversFromConfig(currentVersion *version.Version, dnsConfigs []interface{}) ([]openapi.SiteAllOfNameResolutionDnsResolvers, error) {
 	result := make([]openapi.SiteAllOfNameResolutionDnsResolvers, 0)
 	for _, dns := range dnsConfigs {
 		raw := dns.(map[string]interface{})
@@ -1277,6 +1277,11 @@ func readDNSResolversFromConfig(dnsConfigs []interface{}) ([]openapi.SiteAllOfNa
 			}
 			if len(domains) > 0 {
 				row.SetMatchDomains(domains)
+			}
+		}
+		if currentVersion.GreaterThanOrEqual(Appliance64Version) {
+			if v, ok := raw["auto_client_dns"]; ok {
+				row.SetAutoClientDns(v.(bool))
 			}
 		}
 		result = append(result, row)
