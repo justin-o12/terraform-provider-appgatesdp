@@ -1,9 +1,11 @@
 package appgate
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
+	"github.com/hashicorp/go-version"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
@@ -2540,6 +2542,11 @@ func TestAccSiteBasic3(t *testing.T) {
 					resource.TestCheckResourceAttr(resourceName, "name_resolution.0.dns_forwarding.0.allow_destinations.0.address", "1.1.1.1"),
 					resource.TestCheckResourceAttr(resourceName, "name_resolution.0.dns_forwarding.0.allow_destinations.0.netmask", "32"),
 					resource.TestCheckResourceAttr(resourceName, "name_resolution.0.dns_forwarding.0.site_ipv4", "192.168.1.1"),
+					resource.TestCheckResourceAttr(resourceName, "name_resolution.0.dns_resolvers.#", "1"),
+					resource.TestCheckTypeSetElemNestedAttrs(resourceName, "name_resolution.0.dns_resolvers.*", map[string]string{
+						"name":            "Built-in Default DNS Resolver",
+						"auto_client_dns": "true",
+					}),
 				),
 			},
 		},
@@ -2580,7 +2587,7 @@ resource "appgatesdp_site" "test_site" {
 			query_aaaa = true
 			servers = [ "1.1.1.1" ]
 			update_interval = 300
-			auto_client_dns = false
+			auto_client_dns = true
 		}
 		dns_forwarding {
 			%s
@@ -2596,4 +2603,96 @@ resource "appgatesdp_site" "test_site" {
 	}
 }
 `, rName, getTtl(setTtl))
+}
+
+// TestReadDNSResolversFromConfigAutoClientDns asserts that auto_client_dns makes
+// it into the request body. The field is only available from appliance 6.4
+// (API v21) and is omitted from the JSON when left unset, so a resolver built
+// for an older appliance must not carry it at all.
+func TestReadDNSResolversFromConfigAutoClientDns(t *testing.T) {
+	dnsConfig := func(autoClientDns bool) []interface{} {
+		return []interface{}{
+			map[string]interface{}{
+				"name":                "DNS Resolver 1",
+				"update_interval":     300,
+				"query_aaaa":          true,
+				"default_ttl_seconds": 300,
+				"servers":             []interface{}{"1.1.1.1"},
+				"match_domains":       []interface{}{},
+				"auto_client_dns":     autoClientDns,
+			},
+		}
+	}
+
+	tests := []struct {
+		name             string
+		applianceVersion string
+		autoClientDns    bool
+		wantSent         bool
+		want             bool
+	}{
+		{
+			name:             "6.4 sends enabled",
+			applianceVersion: "6.4.0",
+			autoClientDns:    true,
+			wantSent:         true,
+			want:             true,
+		},
+		{
+			name:             "6.4 sends disabled explicitly",
+			applianceVersion: "6.4.0",
+			autoClientDns:    false,
+			wantSent:         true,
+			want:             false,
+		},
+		{
+			name:             "6.5 sends enabled",
+			applianceVersion: "6.5.0",
+			autoClientDns:    true,
+			wantSent:         true,
+			want:             true,
+		},
+		{
+			name:             "6.3 omits the field",
+			applianceVersion: "6.3.0",
+			autoClientDns:    true,
+			wantSent:         false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			currentVersion, err := version.NewVersion(tt.applianceVersion)
+			if err != nil {
+				t.Fatalf("could not parse appliance version %s: %s", tt.applianceVersion, err)
+			}
+			got, err := readDNSResolversFromConfig(currentVersion, dnsConfig(tt.autoClientDns))
+			if err != nil {
+				t.Fatalf("readDNSResolversFromConfig() error = %s", err)
+			}
+			if len(got) != 1 {
+				t.Fatalf("readDNSResolversFromConfig() returned %d resolvers, want 1", len(got))
+			}
+
+			if v, ok := got[0].GetAutoClientDnsOk(); ok != tt.wantSent {
+				t.Fatalf("GetAutoClientDnsOk() set = %t, want %t", ok, tt.wantSent)
+			} else if ok && *v != tt.want {
+				t.Errorf("GetAutoClientDns() = %t, want %t", *v, tt.want)
+			}
+
+			// The field is tagged omitempty, so confirm what actually reaches
+			// the Controller rather than only the in-memory struct.
+			body, err := json.Marshal(got[0])
+			if err != nil {
+				t.Fatalf("could not marshal resolver: %s", err)
+			}
+			var payload map[string]interface{}
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatalf("could not unmarshal resolver: %s", err)
+			}
+			if _, ok := payload["autoClientDns"]; ok != tt.wantSent {
+				t.Errorf("autoClientDns present in request body = %t, want %t (body %s)", ok, tt.wantSent, body)
+			}
+		})
+	}
 }
